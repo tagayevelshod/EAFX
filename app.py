@@ -3,7 +3,7 @@ from google import genai
 from google.genai import types
 
 # Model nomi o'zgargan bo'lsa, shu yerni yangilang (aistudio.google.com da ko'rinadi)
-MODEL = "gemini-2.5-flash"
+MODEL = "gemini-3.5-flash-lite"
 
 SYSTEM_PROMPT = (
     "Sening isming EAFX. Sen o'zbek tilida javob beradigan do'stona va aniq yordamchi AI'san. "
