@@ -295,3 +295,31 @@ else:
         <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin:6px 0 18px 0;">
             <img src="data:image/svg+xml;base64,{LOGO_B64}" width="30" height="30">
             <span style="font-family:Georgia,'Times New Roman',serif;font-size:1.7rem;font-weight:500;line-height:1;">EAFX</span>
+                    </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    for msg in chat["messages"]:
+        show_message(msg)
+    read_input("chat_input")
+
+    if st.session_state.awaiting == st.session_state.current and chat["messages"][-1]["role"] == "user":
+
+        def stream_answer():
+            for chunk in client.models.generate_content_stream(
+                model=MODEL,
+                contents=build_contents(),
+                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
+            ):
+                if chunk.text:
+                    yield chunk.text
+
+        with st.chat_message("assistant"):
+            try:
+                answer = st.write_stream(stream_answer())
+            except Exception as e:
+                answer = f"Xatolik yuz berdi: {e}"
+                st.markdown(answer)
+
+        chat["messages"].append({"role": "assistant", "content": answer})
+        st.session_state.awaiting = None
