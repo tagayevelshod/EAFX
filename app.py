@@ -3,6 +3,7 @@ import json
 import uuid
 
 import streamlit as st
+import streamlit.components.v1 as components
 from google import genai
 from google.genai import types
 
@@ -13,7 +14,7 @@ SYSTEM_PROMPT = (
     "Sening isming EAFX. Sen o'zbek tilida javob beradigan do'stona va aniq yordamchi AI'san. "
     "Foydalanuvchi qaysi tilda yozsa, o'sha tilda javob ber. "
     "Kod so'ralsa, to'liq va ishlaydigan kod yoz. "
-    "Rasm yoki fayl berilsa, uni diqqat bilan o'qib, tushuntir."
+    "Rasm, fayl yoki ovozli xabar berilsa, uni diqqat bilan o'qib/tinglab, tushuntir yoki javob ber."
 )
 
 MAX_MB = 10
@@ -21,12 +22,23 @@ RECENT_COUNT = 8
 TEXT_EXT = (".txt", ".py", ".md", ".csv", ".json", ".html", ".css", ".js")
 ALLOWED = ["png", "jpg", "jpeg", "webp", "pdf", "txt", "py", "md", "csv", "json", "html", "css", "js"]
 PLACEHOLDER = "Qanday yordam bera olaman?"
+VOICE_PROMPT = "Foydalanuvchi ovozli xabar yubordi. Uni tinglab, xuddi shu tilda javob ber."
 
 CHIPS = [
     ("✏️ Matn", "Menga matn yozishda yordam ber."),
     ("🎓 O'rganish", "Menga yangi narsani o'rganishda yordam ber."),
     ("</> Kod", "Menga dastur kodi yozishda yordam ber."),
     ("💡 G'oya", "Menga qiziqarli g'oyalar o'ylab top."),
+]
+
+EMOJIS = [
+    "😀", "😂", "🤣", "😊", "😍", "🥰", "😎", "🤔",
+    "😅", "😉", "🙂", "😢", "😭", "😡", "😱", "🤯",
+    "🥳", "😇", "😴", "🤝", "👍", "👎", "👏", "🙏",
+    "💪", "👀", "🙌", "🔥", "✨", "🎉", "❤️", "💡",
+    "✅", "❌", "⭐", "🚀", "💻", "📚", "🎓", "📷",
+    "🎤", "🌍", "☀️", "🌙", "🍀", "🎁", "⚽", "🎮",
+    "🎵", "📌", "🧠", "🤖", "☕", "🍕", "🏆", "💬",
 ]
 
 st.set_page_config(page_title="EAFX", page_icon="✨")
@@ -48,9 +60,13 @@ SIDEBAR_CSS = """
     box-shadow: none !important;
     color: inherit !important;
     font-weight: 400;
-    justify-content: flex-start;
+    justify-content: flex-start !important;
     padding: 0.4rem 0.6rem;
     width: 100%;
+}
+[data-testid="stSidebar"] .stButton > button > div {
+    width: 100%;
+    justify-content: flex-start !important;
 }
 [data-testid="stSidebar"] .stButton > button:hover,
 [data-testid="stSidebar"] [data-testid="stPopover"] > div > button:hover {
@@ -60,13 +76,65 @@ SIDEBAR_CSS = """
     background: rgba(128, 128, 128, 0.22) !important;
 }
 [data-testid="stSidebar"] .stButton > button p {
-    text-align: left;
+    text-align: left !important;
+    width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 </style>
 """
+
+# Suhbat ichida smaylik/ovoz tugmalari yozish oynasi ustida, o'ng tomonda turadi
+TOOLS_CSS = """
+<style>
+.st-key-tools_fixed {
+    position: fixed;
+    bottom: 5.4rem;
+    right: 2rem;
+    width: 130px;
+    z-index: 999;
+}
+</style>
+"""
+
+EMOJI_HTML = """
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  .g { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
+  button { font-size: 22px; border: none; background: transparent; cursor: pointer;
+           border-radius: 6px; padding: 4px 0; }
+  button:hover { background: rgba(128,128,128,0.25); }
+</style>
+<div class="g" id="g"></div>
+<script>
+const E = __EMOJIS__;
+const g = document.getElementById('g');
+function insert(e) {
+  try {
+    const w = window.parent;
+    const el = w.document.querySelector('[data-testid="stChatInput"] textarea');
+    if (!el) throw new Error('yo\\'q');
+    const s = (el.selectionStart == null) ? el.value.length : el.selectionStart;
+    const t = (el.selectionEnd == null) ? s : el.selectionEnd;
+    const v = el.value.slice(0, s) + e + el.value.slice(t);
+    const setter = Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(el, v);
+    el.dispatchEvent(new w.Event('input', { bubbles: true }));
+    el.focus();
+    el.setSelectionRange(s + e.length, s + e.length);
+  } catch (err) {
+    if (navigator.clipboard) { navigator.clipboard.writeText(e); }
+  }
+}
+E.forEach(function (e) {
+  const b = document.createElement('button');
+  b.textContent = e;
+  b.onclick = function () { insert(e); };
+  g.appendChild(b);
+});
+</script>
+""".replace("__EMOJIS__", json.dumps(EMOJIS, ensure_ascii=False))
 
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
@@ -87,6 +155,8 @@ if "show_search" not in st.session_state:
     st.session_state.show_search = False
 if "show_all" not in st.session_state:
     st.session_state.show_all = False
+if "audio_n" not in st.session_state:
+    st.session_state.audio_n = 0
 
 
 def current():
@@ -99,7 +169,8 @@ def export_json():
             {
                 "title": c["title"],
                 "messages": [
-                    {"role": m["role"], "content": m["content"]} for m in c["messages"]
+                    {"role": m["role"], "content": m["content"] or "🎤 (ovozli xabar)"}
+                    for m in c["messages"]
                 ],
             }
             for c in st.session_state.chats.values()
@@ -208,7 +279,7 @@ with st.sidebar:
                 st.error("Fayl noto'g'ri formatda.")
         st.caption(
             "Chatlar brauzer ochiq turganda saqlanadi. Yopishdan oldin «Chatlarni saqlash» ni bosing. "
-            "Rasm va fayllar saqlanmaydi, faqat matn."
+            "Rasm, fayl va ovozli xabarlar saqlanmaydi, faqat matn."
         )
 
 
@@ -220,21 +291,32 @@ def file_to_part(f):
     return types.Part.from_bytes(data=f["data"], mime_type=f["mime"])
 
 
+def is_audio(f):
+    return bool(f["mime"]) and f["mime"].startswith("audio/")
+
+
 def show_message(msg):
     with st.chat_message(msg["role"]):
         for f in msg.get("files", []):
             if f["mime"] and f["mime"].startswith("image/"):
                 st.image(f["data"], width=300)
+            elif is_audio(f):
+                st.audio(f["data"], format=f["mime"])
             else:
                 st.caption(f"📎 {f['name']}")
-        st.markdown(msg["content"])
+        if msg["content"]:
+            st.markdown(msg["content"])
 
 
 def build_contents():
     contents = []
     for m in current()["messages"]:
-        parts = [file_to_part(f) for f in m.get("files", [])]
-        parts.append(types.Part(text=m["content"]))
+        files = m.get("files", [])
+        parts = [file_to_part(f) for f in files]
+        text = m["content"]
+        if not text and any(is_audio(f) for f in files):
+            text = VOICE_PROMPT
+        parts.append(types.Part(text=text or "."))
         contents.append(
             types.Content(role="user" if m["role"] == "user" else "model", parts=parts)
         )
@@ -246,13 +328,17 @@ def submit(text, files):
     if any(len(f["data"]) > MAX_MB * 1024 * 1024 for f in files):
         st.error(f"Fayl juda katta. Eng ko'pi bilan {MAX_MB} MB bo'lishi kerak.")
         return
-    if not text and files:
+    is_voice = bool(files) and all(is_audio(f) for f in files)
+    if not text and files and not is_voice:
         text = "Bu faylni tahlil qilib, tushuntirib ber."
     if not text and not files:
         return
     chat = current()
     if not chat["messages"]:
-        chat["title"] = (text or files[0]["name"])[:32]
+        if text:
+            chat["title"] = text[:32]
+        else:
+            chat["title"] = "🎤 Ovozli xabar"
     chat["messages"].append({"role": "user", "content": text, "files": files})
     st.session_state.awaiting = st.session_state.current
     st.rerun()
@@ -268,7 +354,30 @@ def read_input(key):
         submit(prompt.text, files)
 
 
+def emoji_panel():
+    components.html(EMOJI_HTML, height=230)
+
+
+def voice_panel():
+    audio = st.audio_input("Ovozli xabar yozing", key=f"audio_{st.session_state.audio_n}")
+    if audio is not None:
+        if st.button("📤 Yuborish", key="send_voice", type="primary", use_container_width=True):
+            data = audio.getvalue()
+            st.session_state.audio_n += 1
+            submit("", [{"name": "ovozli_xabar.wav", "data": data, "mime": "audio/wav"}])
+
+
+def tools_row(key):
+    with st.container(key=key):
+        c1, c2, _ = st.columns([1, 1, 4] if key == "tools_hero" else [1, 1, 0.01])
+        with c1.popover("😊", help="Smaylik"):
+            emoji_panel()
+        with c2.popover("🎤", help="Ovozli xabar"):
+            voice_panel()
+
+
 # ---------- Asosiy ekran ----------
+st.markdown(TOOLS_CSS, unsafe_allow_html=True)
 chat = current()
 
 if not chat["messages"]:
@@ -285,6 +394,8 @@ if not chat["messages"]:
     with st.container():
         read_input("hero_input")
 
+    tools_row("tools_hero")
+
     cols = st.columns(len(CHIPS))
     for col, (label, text) in zip(cols, CHIPS):
         if col.button(label, key=f"chip_{label}", use_container_width=True):
@@ -295,13 +406,14 @@ else:
         <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin:6px 0 18px 0;">
             <img src="data:image/svg+xml;base64,{LOGO_B64}" width="30" height="30">
             <span style="font-family:Georgia,'Times New Roman',serif;font-size:1.7rem;font-weight:500;line-height:1;">EAFX</span>
-                    </div>
+        </div>
         """,
         unsafe_allow_html=True,
     )
     for msg in chat["messages"]:
         show_message(msg)
     read_input("chat_input")
+    tools_row("tools_fixed")
 
     if st.session_state.awaiting == st.session_state.current and chat["messages"][-1]["role"] == "user":
 
