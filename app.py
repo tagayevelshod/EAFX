@@ -17,6 +17,7 @@ SYSTEM_PROMPT = (
 )
 
 MAX_MB = 10
+RECENT_COUNT = 8
 TEXT_EXT = (".txt", ".py", ".md", ".csv", ".json", ".html", ".css", ".js")
 ALLOWED = ["png", "jpg", "jpeg", "webp", "pdf", "txt", "py", "md", "csv", "json", "html", "css", "js"]
 PLACEHOLDER = "Qanday yordam bera olaman?"
@@ -38,6 +39,35 @@ LOGO_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
 </svg>"""
 LOGO_B64 = base64.b64encode(LOGO_SVG.encode()).decode()
 
+SIDEBAR_CSS = """
+<style>
+[data-testid="stSidebar"] .stButton > button,
+[data-testid="stSidebar"] [data-testid="stPopover"] > div > button {
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    color: inherit !important;
+    font-weight: 400;
+    justify-content: flex-start;
+    padding: 0.4rem 0.6rem;
+    width: 100%;
+}
+[data-testid="stSidebar"] .stButton > button:hover,
+[data-testid="stSidebar"] [data-testid="stPopover"] > div > button:hover {
+    background: rgba(128, 128, 128, 0.15) !important;
+}
+[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+    background: rgba(128, 128, 128, 0.22) !important;
+}
+[data-testid="stSidebar"] .stButton > button p {
+    text-align: left;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+</style>
+"""
+
 client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
 
 
@@ -53,6 +83,10 @@ if "chats" not in st.session_state:
     new_chat()
 if "awaiting" not in st.session_state:
     st.session_state.awaiting = None
+if "show_search" not in st.session_state:
+    st.session_state.show_search = False
+if "show_all" not in st.session_state:
+    st.session_state.show_all = False
 
 
 def current():
@@ -88,26 +122,49 @@ def import_json(raw):
             st.session_state.chats[cid] = {"title": c.get("title", "Chat")[:32], "messages": msgs}
 
 
-# ---------- Yon panel ----------
+# ---------- Yon panel (Claude uslubida) ----------
 with st.sidebar:
+    st.markdown(SIDEBAR_CSS, unsafe_allow_html=True)
     st.markdown(
         f"""
-        <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
+        <div style="display:flex;align-items:center;gap:10px;margin:4px 0 12px 6px;">
             <img src="data:image/svg+xml;base64,{LOGO_B64}" width="28" height="28">
             <span style="font-family:Georgia,'Times New Roman',serif;font-size:1.5rem;">EAFX</span>
         </div>
         """,
         unsafe_allow_html=True,
     )
-    if st.button("＋ Yangi chat", use_container_width=True):
+
+    if st.button("＋  Yangi chat", key="menu_new", use_container_width=True):
         if current()["messages"]:
             new_chat()
         st.rerun()
 
+    if st.button("🔍  Qidirish", key="menu_search", use_container_width=True):
+        st.session_state.show_search = not st.session_state.show_search
+        st.rerun()
+
+    query = ""
+    if st.session_state.show_search:
+        query = st.text_input(
+            "Qidirish", placeholder="Chatlarni qidirish...", label_visibility="collapsed"
+        ).strip().lower()
+
     saved = [(cid, c) for cid, c in st.session_state.chats.items() if c["messages"]]
-    if saved:
-        st.caption("Chatlar")
-    for cid, chat in reversed(saved):
+    saved.reverse()  # yangilari tepada
+    if query:
+        saved = [(cid, c) for cid, c in saved if query in c["title"].lower()]
+
+    st.markdown(
+        "<div style='margin:18px 0 4px 8px;font-size:0.85rem;opacity:0.6;'>Chatlar</div>",
+        unsafe_allow_html=True,
+    )
+
+    if not saved:
+        st.caption("Hozircha chat yo'q." if not query else "Hech narsa topilmadi.")
+
+    visible = saved if (st.session_state.show_all or query) else saved[:RECENT_COUNT]
+    for cid, chat in visible:
         col1, col2 = st.columns([5, 1])
         is_current = cid == st.session_state.current
         if col1.button(
@@ -118,33 +175,41 @@ with st.sidebar:
         ):
             st.session_state.current = cid
             st.rerun()
-        if col2.button("🗑", key=f"del_{cid}"):
-            del st.session_state.chats[cid]
-            if cid == st.session_state.current:
-                new_chat()
+        with col2.popover("⋯"):
+            if st.button("🗑  O'chirish", key=f"del_{cid}", use_container_width=True):
+                del st.session_state.chats[cid]
+                if cid == st.session_state.current:
+                    new_chat()
+                st.rerun()
+
+    if len(saved) > RECENT_COUNT and not query:
+        label = "Kamroq ko'rsatish" if st.session_state.show_all else "Hammasini ko'rsatish"
+        if st.button(label, key="toggle_all"):
+            st.session_state.show_all = not st.session_state.show_all
             st.rerun()
 
     st.divider()
-    if saved:
-        st.download_button(
-            "⬇️ Chatlarni saqlash",
-            data=export_json(),
-            file_name="eafx_chatlar.json",
-            mime="application/json",
-            use_container_width=True,
+    with st.expander("💾  Saqlash va yuklash"):
+        if any(c["messages"] for c in st.session_state.chats.values()):
+            st.download_button(
+                "⬇️ Chatlarni saqlash",
+                data=export_json(),
+                file_name="eafx_chatlar.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+        uploaded = st.file_uploader("Saqlangan chatlarni yuklash", type=["json"])
+        if uploaded and st.session_state.get("last_import") != uploaded.file_id:
+            try:
+                import_json(uploaded.getvalue().decode("utf-8"))
+                st.session_state.last_import = uploaded.file_id
+                st.rerun()
+            except Exception:
+                st.error("Fayl noto'g'ri formatda.")
+        st.caption(
+            "Chatlar brauzer ochiq turganda saqlanadi. Yopishdan oldin «Chatlarni saqlash» ni bosing. "
+            "Rasm va fayllar saqlanmaydi, faqat matn."
         )
-    uploaded = st.file_uploader("Saqlangan chatlarni yuklash", type=["json"])
-    if uploaded and st.session_state.get("last_import") != uploaded.file_id:
-        try:
-            import_json(uploaded.getvalue().decode("utf-8"))
-            st.session_state.last_import = uploaded.file_id
-            st.rerun()
-        except Exception:
-            st.error("Fayl noto'g'ri formatda.")
-    st.caption(
-        "Chatlar brauzer ochiq turganda saqlanadi. Yopishdan oldin «Chatlarni saqlash» ni bosing. "
-        "Rasm va fayllar saqlanmaydi, faqat matn."
-    )
 
 
 # ---------- Yordamchi funksiyalar ----------
@@ -222,7 +287,7 @@ if not chat["messages"]:
 
     cols = st.columns(len(CHIPS))
     for col, (label, text) in zip(cols, CHIPS):
-        if col.button(label, use_container_width=True):
+        if col.button(label, key=f"chip_{label}", use_container_width=True):
             submit(text, [])
 else:
     st.markdown(
@@ -230,31 +295,3 @@ else:
         <div style="display:flex;align-items:center;justify-content:center;gap:10px;margin:6px 0 18px 0;">
             <img src="data:image/svg+xml;base64,{LOGO_B64}" width="30" height="30">
             <span style="font-family:Georgia,'Times New Roman',serif;font-size:1.7rem;font-weight:500;line-height:1;">EAFX</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    for msg in chat["messages"]:
-        show_message(msg)
-    read_input("chat_input")
-
-    if st.session_state.awaiting == st.session_state.current and chat["messages"][-1]["role"] == "user":
-
-        def stream_answer():
-            for chunk in client.models.generate_content_stream(
-                model=MODEL,
-                contents=build_contents(),
-                config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT),
-            ):
-                if chunk.text:
-                    yield chunk.text
-
-        with st.chat_message("assistant"):
-            try:
-                answer = st.write_stream(stream_answer())
-            except Exception as e:
-                answer = f"Xatolik yuz berdi: {e}"
-                st.markdown(answer)
-
-        chat["messages"].append({"role": "assistant", "content": answer})
-        st.session_state.awaiting = None
